@@ -253,6 +253,11 @@ def jobArrays(
     if extras is None:
         extras = []
 
+    # Lines a program preset needs between `module load` and anything the caller supplies
+    # (sources, conda activation, exports, pythonpath, extras). Presets append here instead of
+    # mutating caller-supplied lists.
+    post_module_setup = []
+
     if sources is not None and isinstance(sources, str):
         sources = [sources]
 
@@ -272,6 +277,7 @@ def jobArrays(
         "bioml",
         "rosetta",
         "bioemu",
+        "bioemu2",
         "PLACER",
         "RFDiffusion",
         "bioemu_af",
@@ -577,6 +583,46 @@ def jobArrays(
         if exports == None:
             exports = []
         exports += ['COLABFOLD_DIR=/gpfs/projects/bsc72/conda_envs/bioemu2/colabfold']
+
+    if program == "bioemu2":
+        # Official Microsoft BioEmu 2 (package `bioemu2`), distinct from the historical v1 package
+        # `bioemu` that the "bioemu"/"bioemu_af" presets activate -- the v1 Conda directory is named
+        # bioemu2, which is not its version. This preset activates no Conda environment: BioEmu 2 runs
+        # from an isolated Python 3.12 runtime whose path the caller supplies, through
+        # sequenceModels.setUpBioEmu2(bioemu2_executable=...).
+        #
+        # Module set verified on MN5 ACC: python/3.12.1 is an Intel build whose libpython3.12.so.1.0
+        # is reachable only through the module's own LD_LIBRARY_PATH, and it needs intel + mkl beneath
+        # it. These three suffice for CLI startup (`bioemu2 --help`). Running a checkpoint may
+        # additionally need the caller's own loader export: cuequivariance ships libcue_ops.so inside
+        # its package directory, which the dynamic loader does not search, and a checkpoint built with
+        # `trimul_variant: cueq` requires those kernels. That path is installation-specific, so it is
+        # passed at the call site through `exports` (or `sources`) -- see the README example.
+        #
+        # intel -> mkl -> python/3.12.1 is a dependency order, so it is enforced here even when the
+        # caller names one of them; every other caller module is preserved, in the caller's order.
+        bioemu2_modules = ["intel", "mkl", "python/3.12.1"]
+        caller_modules = list(modules) if modules else []
+        modules = bioemu2_modules + [m for m in caller_modules if m not in bioemu2_modules]
+        # The python module exports PYTHONHOME and PYTHONPATH pointing at the site interpreter. Both
+        # take precedence over an activated venv, so an isolated runtime silently resolves the site
+        # packages instead of its own (observed: torch 2.3.0 in place of the installed 2.13.0+cu126).
+        #
+        # This is emitted immediately after the module loads -- NOT appended to `extras`, which this
+        # function writes last. From `extras` the unset would clear a PYTHONPATH the caller asked for,
+        # and would leave any `sources`/conda step before it exposed to the site overrides.
+        # `extras` and the other caller-supplied lists are never mutated here.
+        post_module_setup.append("unset PYTHONHOME PYTHONPATH")
+        # A negative or non-integer request would otherwise reach SLURM as `--gres gpu:-1`.
+        if isinstance(gpus, bool) or not isinstance(gpus, int) or gpus < 1:
+            raise ValueError(
+                "program='bioemu2' samples on a GPU; gpus must be a positive integer "
+                f"and an acc partition is required (got {gpus!r})."
+            )
+        if partition == "gp_debug":
+            partition = "acc_debug"
+        if partition == "gp_bscls":
+            partition = "acc_bscls"
 
     if program == 'PLACER':
         extras = ["source activate /gpfs/projects/bsc72/conda_envs/PLACER"]
@@ -924,6 +970,10 @@ def jobArrays(
         if modules != None:
             for module in modules:
                 sf.write("module load " + module + "\n")
+            sf.write("\n")
+        if post_module_setup:
+            for line in post_module_setup:
+                sf.write(line + "\n")
             sf.write("\n")
         if sources != None:
             for s in sources:
