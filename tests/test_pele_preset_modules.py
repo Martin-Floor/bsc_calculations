@@ -40,3 +40,10 @@ def test_mn5_singlejob_loads_caller_modules_without_preset(tmp_path, monkeypatch
     mn5.singleJob("echo hi\n", script_name="b.sh", job_name="t", partition="gp_debug", time=(0, 5))
     assert _loads("a.sh") == ["anaconda"]
     assert _loads("b.sh") == []
+
+
+def test_mn5_singlejob_string_module_without_preset(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    mn5.singleJob("echo hi\n", script_name="c.sh", job_name="t", partition="gp_debug",
+                  time=(0, 5), modules="anaconda")
+    assert _loads("c.sh") == ["anaconda"]
