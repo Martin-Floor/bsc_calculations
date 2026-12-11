@@ -1240,9 +1240,12 @@ def singleJob(
                 sf.write("module unload " + module + "\n")
             sf.write("\n")
 
+        # Caller-supplied modules are loaded whether or not a program preset purged first;
+        # previously they were written only under module_purge and silently dropped otherwise.
         if module_purge:
             sf.write("module purge \n")
-            for module in modules:
+        if module_purge or modules:
+            for module in modules or []:
                 sf.write("module load " + module + "\n")
             sf.write("\n")
         if conda_eval_bash:
