@@ -92,6 +92,7 @@ def jobArrays(
     exports=None,
     sources=None,
     colabfold_dir=None,
+    fail_fast=True,
 ):
     """
     Set up job array scripts for marenostrum slurm job manager.
@@ -126,6 +127,10 @@ def jobArrays(
         where colabfold_search runs beforehand and bioemu is fed an .a3m file.
         True exports the colabfold folder shipped inside the bioemu conda env;
         a string exports that path instead. None (default) does not export it.
+    fail_fast : bool, default=True
+        Wrap the per-task commands in ``set -eo pipefail`` / ``set +eo pipefail`` so the
+        first failing command ends the task with its status and SLURM records it as
+        failed. Module and conda setup run before it is enabled.
     """
 
     # --- Normalize and clamp walltime (accepts None | int hours | (hours, minutes))
@@ -1004,6 +1009,12 @@ def jobArrays(
         for extra in extras:
             sf.write(extra + "\n")
 
+    # Stop at the first failing command so SLURM records the job as failed; enabled after module
+    # and conda setup (their scripts are not written for errexit) and disabled before deactivation.
+    if fail_fast:
+        with open(script_name, "a") as sf:
+            sf.write("set -eo pipefail\n\n")
+
     for i in range(len(jobs)):
 
         if program == "RFDiffusion":
@@ -1020,6 +1031,10 @@ def jobArrays(
             else:
                 sf.write("\nfi\n")
             sf.write("\n")
+
+    if fail_fast:
+        with open(script_name, "a") as sf:
+            sf.write("set +eo pipefail\n\n")
 
     if conda_env != None:
         with open(script_name, "a") as sf:
@@ -1091,7 +1106,16 @@ def singleJob(
     conda_eval_bash=False,
     pathMN=None,
     exports=None,
+    fail_fast=True,
 ):
+    """
+    Write a single SLURM job script for MareNostrum 5.
+
+    fail_fast : bool, default=True
+        Wrap the job commands in ``set -eo pipefail`` / ``set +eo pipefail`` so the
+        first failing command ends the job with its status and SLURM records it as
+        failed. Module and conda setup run before it is enabled.
+    """
 
     # Default: do not purge modules. The program-specific branches below may
     # override this (e.g. program=="pele" sets module_purge=True). Without
@@ -1268,11 +1292,16 @@ def singleJob(
             sf.write("\n")
 
     with open(script_name, "a") as sf:
+        # Stop at the first failing command so SLURM records the job as failed (see jobArrays).
+        if fail_fast:
+            sf.write("set -eo pipefail\n\n")
         sf.write(job)
         if not job.endswith("\n"):
             sf.write("\n\n")
         else:
             sf.write("\n")
+        if fail_fast:
+            sf.write("set +eo pipefail\n\n")
 
     if conda_env != None:
         with open(script_name, "a") as sf:
