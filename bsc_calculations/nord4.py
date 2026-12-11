@@ -644,7 +644,7 @@ def singleJob(
         # `mkl` module on Nord4 (2017.4) only ships .so without the .2
         # suffix. mkl/2022.3 is the first Nord4 module providing the
         # required SOnames; the binary launches cleanly under it.
-        modules = list(modules) + [
+        modules = ([modules] if isinstance(modules, str) else list(modules)) + [
                 'ANACONDA',
                 'intel',
                 'impi',
