@@ -108,7 +108,9 @@ def jobArrays(
     if program in ["pele", "peleffy"]:
         if modules == None:
             modules = []
-        modules += modules + [
+        # Copy, never mutate: the caller's list is reused across jobs (e.g. setUpPELEForMarenostrum
+        # passes the same kwargs to every singleJob), and `modules += modules + [...]` duplicated it.
+        modules = list(modules) + [
             "ANACONDA/2019.10",
             "intel",
             "mkl",
@@ -436,7 +438,9 @@ def singleJob(
     if program == "pele":
         if modules == None:
             modules = []
-        modules += modules + [
+        # Copy, never mutate: the caller's list is reused across jobs (e.g. setUpPELEForMarenostrum
+        # passes the same kwargs to every singleJob), and `modules += modules + [...]` duplicated it.
+        modules = list(modules) + [
             "ANACONDA/2019.10",
             "intel",
             "mkl",

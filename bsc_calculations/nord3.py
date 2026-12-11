@@ -375,7 +375,9 @@ def singleJob(
         purge = True
         if modules == None:
             modules = []
-        modules += modules + [
+        # Copy, never mutate: the caller's list is reused across jobs (e.g. setUpPELEForMarenostrum
+        # passes the same kwargs to every singleJob), and `modules += modules + [...]` duplicated it.
+        modules = list(modules) + [
             "anaconda",
             "intel",
             "impi",
