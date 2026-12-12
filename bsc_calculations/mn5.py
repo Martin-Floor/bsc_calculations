@@ -259,7 +259,9 @@ def jobArrays(
                 block += '[ "$mps_rc" -eq 0 ] || exit "$mps_rc"\n'
             else:
                 for cmd in bundle:
-                    block += cmd + " &\n"
+                    # Brace group (as above): a multi-line job, e.g. openmmSimulationCommand with
+                    # work_dir, is backgrounded whole and its `cd` stays out of the parent shell.
+                    block += "{\n" + cmd + "\n} &\n"
                 block += "wait\n"
                 block += "echo quit | nvidia-cuda-mps-control\n"
             mps_jobs.append(block)
@@ -836,7 +838,8 @@ def jobArrays(
         #     chemshell_run system.py
         #
         # (not ``cd ... && chemshell_run``: a failed ``cd`` there is exempt
-        # from errexit, so the job would skip ChemShell and still succeed)
+        # from errexit, so ChemShell is skipped and the job continues; it then
+        # reports success unless a later command fails)
         #
         # The helper takes the ChemShell driver basename as its single
         # positional argument (defaults to ``system.py``).

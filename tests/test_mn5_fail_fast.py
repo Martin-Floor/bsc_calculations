@@ -107,7 +107,7 @@ def test_openmm_command_failed_cd_fails_job(tmp_path, monkeypatch):
     assert _run("c.sh") != 0 and not os.path.exists("after")
 
 
-def test_chemshell_helper_returns_status_without_orphaning(tmp_path, monkeypatch):
+def test_chemshell_helper_returns_status(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     b = _stub_bin(tmp_path, "chemsh", "exit 3")
     job = "chemshell_run d.py || echo \"rc=$?\" > rc.txt\nchemshell_run d.py\ntouch after\n"
@@ -161,14 +161,30 @@ def test_mps_opt_out_keeps_old_block(tmp_path, monkeypatch):
     mn5.jobArrays(["exit 4", "touch b"], script_name="x.sh", job_name="t", partition="gp_debug",
                   time=(0, 5), cpus_per_task=2, mps=2, fail_fast=False)
     text = open("x.sh").read()
-    assert "mps_pids" not in text and "exit 4 &\n" in text
+    assert "mps_pids" not in text and "{\nexit 4\n} &\n" in text
     assert _run_with_path("x.sh", b, 1) == 0
 
 
 def test_openmm_work_dir_persists_on_success(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.mkdir("wd")
-    cmd = mn5.openmmSimulationCommand("x.prmtop", "x.rst7", 1, simulation_script="true", work_dir="wd")
+    b = _stub_bin(tmp_path, "python", 'touch ran_in_"$(basename "$PWD")"')   # succeeding stub
+    cmd = mn5.openmmSimulationCommand("x.prmtop", "x.rst7", 1, work_dir="wd")
     mn5.singleJob(cmd + "\ntouch here\n", script_name="p.sh", job_name="t", partition="gp_debug",
-                  time=(0, 5), fail_fast=False)
-    assert _run("p.sh") == 0 and os.path.exists("wd/here")
+                  time=(0, 5))                                           # fail_fast on
+    assert _run_with_path("p.sh", b) == 0
+    assert os.path.exists("wd/ran_in_wd") and os.path.exists("wd/here")
+
+
+def test_mps_opt_out_openmm_work_dir_stays_in_its_job(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.mkdir("wd")
+    b = _stub_bin(tmp_path, "nvidia-cuda-mps-control", 'cat >/dev/null; echo called >> "$OLDPWD_MARK"')
+    _stub_bin(tmp_path, "python", "exit 0")
+    monkeypatch.setenv("OLDPWD_MARK", str(tmp_path / "mps_calls"))
+    om = mn5.openmmSimulationCommand("x.prmtop", "x.rst7", 1, work_dir="wd")
+    mn5.jobArrays([om, "touch top_level"], script_name="y.sh", job_name="t", partition="gp_debug",
+                  time=(0, 5), cpus_per_task=2, mps=2, fail_fast=False)
+    assert _run_with_path("y.sh", b, 1) == 0
+    assert os.path.exists("top_level") and not os.path.exists("wd/top_level")   # no cwd leak
+    assert open("mps_calls").read().count("called") == 2                         # wait + quit ran
