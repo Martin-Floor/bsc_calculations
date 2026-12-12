@@ -876,6 +876,7 @@ def jobArrays(
             "          _orca.inp _orca.out _orca.gbw _orca.engrad \\",
             "          qmbio_chemshell_result.json test_status",
             "    (",
+            "        set +e  # a failed cp must not end the watcher under fail_fast",
             "        while true; do",
             "            if [ -f _dl_poly.inp ] && [ ! -f CONTROL ]; then",
             "                cp _dl_poly.inp CONTROL",

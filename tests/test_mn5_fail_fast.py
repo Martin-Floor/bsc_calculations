@@ -155,7 +155,7 @@ def test_mps_multi_part_job_is_backgrounded_whole(tmp_path, monkeypatch):
     assert open("mps_calls").read().count("called") == 2      # wait loop and quit still ran
 
 
-def test_mps_opt_out_keeps_old_block(tmp_path, monkeypatch):
+def test_mps_opt_out_backgrounds_each_job_without_status(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     b = _stub_bin(tmp_path, "nvidia-cuda-mps-control", "cat >/dev/null")
     mn5.jobArrays(["exit 4", "touch b"], script_name="x.sh", job_name="t", partition="gp_debug",
@@ -187,4 +187,19 @@ def test_mps_opt_out_openmm_work_dir_stays_in_its_job(tmp_path, monkeypatch):
                   time=(0, 5), cpus_per_task=2, mps=2, fail_fast=False)
     assert _run_with_path("y.sh", b, 1) == 0
     assert os.path.exists("top_level") and not os.path.exists("wd/top_level")   # no cwd leak
-    assert open("mps_calls").read().count("called") == 2                         # wait + quit ran
+    assert open("mps_calls").read().count("called") == 2                         # daemon start and quit both ran (no early exit)
+
+
+def test_chemshell_watcher_survives_failed_copy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    # chemsh: create an unreadable _dl_poly.inp so the watcher's cp fails, then wait for the
+    # watcher to copy a readable one; exits 0 only if the watcher is still alive.
+    b = _stub_bin(tmp_path, "chemsh", "\n".join([
+        "echo x > _dl_poly.inp; chmod 000 _dl_poly.inp; sleep 2.5",
+        "chmod 644 _dl_poly.inp",
+        "for i in 1 2 3 4 5 6; do [ -f CONTROL ] && exit 0; sleep 0.5; done; exit 7"]))
+    mn5.jobArrays(["chemshell_run d.py\ntouch after\n"], script_name="w2.sh", job_name="t",
+                  partition="gp_debug", time=(0, 5), cpus_per_task=1, program="chemshell")
+    _run_with_path("w2.sh", b, 1)        # final rc is `conda deactivate`'s (no conda locally)
+    assert os.path.exists("CONTROL")      # watcher still alive after its failed cp
+    assert os.path.exists("after")        # chemsh returned 0, so the job continued
