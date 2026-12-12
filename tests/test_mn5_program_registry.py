@@ -241,7 +241,7 @@ def test_mps_packing_emits_daemon_and_concurrent_launch(tmp_path, monkeypatch):
     ):
         assert marker in text, f"missing {marker!r}"
     assert text.count("nvidia-cuda-mps-control -d") == 2          # one daemon per group
-    assert text.count(" &\n") == 8                                # every job backgrounded
+    assert text.count(" & mps_pids+=($!)\n") == 8                # every job backgrounded, PID kept (fail_fast)
 
 
 def test_mps_guards(tmp_path, monkeypatch):

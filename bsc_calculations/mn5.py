@@ -55,7 +55,8 @@ def openmmSimulationCommand(
         parts.append(f"{flag} {val}")
     cmd = " ".join(parts)
     if work_dir is not None:
-        cmd = f"cd {work_dir} && {cmd}"
+        # Subshell: a failed `cd` in `cd X && cmd` is exempt from errexit, `( ... )` is not.
+        cmd = f"(cd {work_dir} && {cmd})"
     return cmd
 
 
@@ -130,7 +131,9 @@ def jobArrays(
     fail_fast : bool, default=True
         Wrap the per-task commands in ``set -eo pipefail`` / ``set +eo pipefail`` so the
         first failing command ends the task with its status and SLURM records it as
-        failed. Module and conda setup run before it is enabled.
+        failed. Module and conda setup run before it is enabled. With ``group_jobs_by``
+        a failure also skips the remaining jobs of that group; with ``mps`` each packed
+        process is waited on and the first non-zero status fails the task.
     """
 
     # --- Normalize and clamp walltime (accepts None | int hours | (hours, minutes))
@@ -240,10 +243,21 @@ def jobArrays(
                 "nvidia-cuda-mps-control -d\n"
                 f"export OMP_NUM_THREADS=$(( SLURM_CPUS_PER_TASK / {mps} > 0 ? SLURM_CPUS_PER_TASK / {mps} : 1 ))\n"
             )
-            for cmd in bundle:
-                block += cmd + " &\n"
-            block += "wait\n"
-            block += "echo quit | nvidia-cuda-mps-control\n"
+            if fail_fast:
+                # A bare `wait` returns 0 whatever the children did: wait on each PID, keep the
+                # first failure, always stop the daemon, then exit with that status.
+                block += "mps_pids=()\n"
+                for cmd in bundle:
+                    block += cmd + " & mps_pids+=($!)\n"
+                block += "mps_rc=0\n"
+                block += 'for mps_pid in "${mps_pids[@]}"; do wait "$mps_pid" || { rc=$?; if [ "$mps_rc" -eq 0 ]; then mps_rc=$rc; fi; }; done\n'
+                block += "echo quit | nvidia-cuda-mps-control || true\n"
+                block += '[ "$mps_rc" -eq 0 ] || exit "$mps_rc"\n'
+            else:
+                for cmd in bundle:
+                    block += cmd + " &\n"
+                block += "wait\n"
+                block += "echo quit | nvidia-cuda-mps-control\n"
             mps_jobs.append(block)
         jobs = mps_jobs
 
@@ -859,9 +873,13 @@ def jobArrays(
             "        done",
             "    ) &",
             "    local watcher_pid=$!",
+            "    # errexit (fail_fast) is suspended here so the watcher is always killed;",
+            "    # the status is returned to the caller, which fails the job if non-zero.",
+            "    local had_errexit=0; case $- in *e*) had_errexit=1;; esac; set +e",
             "    chemsh \"$driver\" 2>&1 | tee chemsh_log.txt",
             "    local rc=${PIPESTATUS[0]}",
             "    kill $watcher_pid 2>/dev/null",
+            "    if [ $had_errexit -eq 1 ]; then set -e; fi",
             "    return $rc",
             "}",
         ])

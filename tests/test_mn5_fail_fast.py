@@ -58,3 +58,87 @@ def test_errexit_set_after_environment_setup(tmp_path, monkeypatch):
     on, off = lines.index("set -eo pipefail"), lines.index("set +eo pipefail")
     assert max(i for i, l in enumerate(lines) if l.startswith(("module load", "source activate", "eval "))) < on
     assert off < lines.index("conda deactivate ")
+
+
+# --- review RV-FAILFAST-T1 follow-ups -------------------------------------------------------
+
+def _stub_bin(tmp_path, name, body):
+    d = tmp_path / "stubbin"
+    d.mkdir(exist_ok=True)
+    f = d / name
+    f.write_text("#!/bin/bash\n" + body + "\n")
+    f.chmod(0o755)
+    return str(d)
+
+
+def _run_with_path(script, bindir, task=None):
+    env = dict(os.environ)
+    env["PATH"] = bindir + os.pathsep + env["PATH"]
+    if task is not None:
+        env["SLURM_ARRAY_TASK_ID"] = str(task)
+    # timeout: an orphaned background process (e.g. a watcher left running) holds the
+    # output pipe open; fail rather than hang.
+    return subprocess.run(["bash", script], env=env, capture_output=True, timeout=30).returncode
+
+
+def test_mps_failure_of_one_packed_process_fails_task(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    b = _stub_bin(tmp_path, "nvidia-cuda-mps-control", 'cat >/dev/null; echo called >> "$PWD/mps_calls"')
+    mn5.jobArrays(["sleep 0.2; exit 4", "touch second_ran"], script_name="m.sh", job_name="t",
+                  partition="gp_debug", time=(0, 5), cpus_per_task=2, mps=2)
+    assert _run_with_path("m.sh", b, 1) == 4
+    assert os.path.exists("second_ran")                      # every packed process still ran
+    assert open("mps_calls").read().count("called") == 2      # daemon started and stopped
+
+
+def test_mps_all_success_and_failing_quit_does_not_fail(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    b = _stub_bin(tmp_path, "nvidia-cuda-mps-control", "cat >/dev/null; [ \"$1\" = -d ] || exit 1")
+    mn5.jobArrays(["touch a", "touch b"], script_name="s.sh", job_name="t",
+                  partition="gp_debug", time=(0, 5), cpus_per_task=2, mps=2)
+    assert _run_with_path("s.sh", b, 1) == 0 and os.path.exists("a") and os.path.exists("b")
+
+
+def test_openmm_command_failed_cd_fails_job(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cmd = mn5.openmmSimulationCommand("x.prmtop", "x.rst7", 1, work_dir="does_not_exist")
+    mn5.singleJob(cmd + "\ntouch after\n", script_name="c.sh", job_name="t", partition="gp_debug",
+                  time=(0, 5))
+    assert _run("c.sh") != 0 and not os.path.exists("after")
+
+
+def test_chemshell_helper_returns_status_and_cleans_up(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    b = _stub_bin(tmp_path, "chemsh", "exit 3")
+    job = "chemshell_run d.py || echo \"rc=$?\" > rc.txt\nchemshell_run d.py\ntouch after\n"
+    mn5.jobArrays([job], script_name="h.sh", job_name="t", partition="gp_debug", time=(0, 5),
+                  cpus_per_task=1, program="chemshell")
+    assert _run_with_path("h.sh", b, 1) == 3
+    assert open("rc.txt").read().strip() == "rc=3"           # helper returned normally
+    assert not os.path.exists("after")
+
+
+def test_jobarrays_opt_out_keeps_old_behaviour(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    mn5.jobArrays([FAIL], script_name="o.sh", job_name="t", partition="gp_debug", time=(0, 5),
+                  cpus_per_task=1, fail_fast=False)
+    assert "set -e" not in open("o.sh").read()
+    assert _run("o.sh", 1) == 0 and os.path.exists("after_failure")
+
+
+def test_errexit_after_all_environment_lines(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name, fn in [("s", mn5.singleJob), ("a", mn5.jobArrays)]:
+        kw = dict(script_name=f"{name}.sh", job_name="t", partition="gp_debug", time=(0, 5),
+                  modules=["anaconda"], conda_env="/x/env", conda_eval_bash=True,
+                  exports=["A=1"], pythonpath=["/pp"], pathMN=["/bin2"])
+        if fn is mn5.jobArrays:
+            fn([OK], cpus_per_task=1, sources=["/x/src.sh"], **kw)
+        else:
+            fn(OK, **kw)
+        lines = open(f"{name}.sh").read().splitlines()
+        on, off = lines.index("set -eo pipefail"), lines.index("set +eo pipefail")
+        setup = [i for i, l in enumerate(lines) if l.startswith(
+            ("module load", "source ", "eval ", "export A=", "export PYTHONPATH", "export PATH"))]
+        assert setup and max(setup) < on, (name, lines)
+        assert off < lines.index("conda deactivate ")
