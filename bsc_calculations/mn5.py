@@ -15,7 +15,7 @@ def openmmSimulationCommand(
     """Return a shell command string for an OpenMM simulation job.
 
     Builds the command expected by the standard openmm_simulation.py script
-    and optionally wraps it in a ``cd <work_dir> &&`` prefix so it can be
+    and optionally precedes it with ``cd <work_dir> || exit 1`` so it can be
     dropped directly into a ``jobArrays`` jobs list.
 
     Parameters
@@ -30,7 +30,10 @@ def openmmSimulationCommand(
         Path to openmm_simulation.py (default: assumes it is on PATH or in
         the working directory).
     work_dir : str or Path, optional
-        If given, prepend ``cd <work_dir> &&`` to the command.
+        If given, precede the command with ``cd <work_dir> || exit 1`` on its own
+        line: the directory change persists for later lines, and a failed ``cd``
+        always ends the task (``cd X && cmd`` would skip the command silently,
+        and a failed ``cd`` there is exempt from errexit).
     **kwargs
         Additional key=value pairs are appended as ``--key value`` flags.
         Underscores in key names are replaced with hyphens.
@@ -55,8 +58,8 @@ def openmmSimulationCommand(
         parts.append(f"{flag} {val}")
     cmd = " ".join(parts)
     if work_dir is not None:
-        # Subshell: a failed `cd` in `cd X && cmd` is exempt from errexit, `( ... )` is not.
-        cmd = f"(cd {work_dir} && {cmd})"
+        # Not `cd X && cmd`: a failed `cd` there is exempt from errexit and the job "succeeds".
+        cmd = f"cd {work_dir} || exit 1\n{cmd}"
     return cmd
 
 
@@ -248,7 +251,8 @@ def jobArrays(
                 # first failure, always stop the daemon, then exit with that status.
                 block += "mps_pids=()\n"
                 for cmd in bundle:
-                    block += cmd + " & mps_pids+=($!)\n"
+                    # Brace group: a job with `;` or several lines is backgrounded whole.
+                    block += "{\n" + cmd + "\n} & mps_pids+=($!)\n"
                 block += "mps_rc=0\n"
                 block += 'for mps_pid in "${mps_pids[@]}"; do wait "$mps_pid" || { rc=$?; if [ "$mps_rc" -eq 0 ]; then mps_rc=$rc; fi; }; done\n'
                 block += "echo quit | nvidia-cuda-mps-control || true\n"
@@ -828,7 +832,11 @@ def jobArrays(
         # cleanup + watcher start + chemsh invocation + watcher stop +
         # exit code propagation. Callers' jobs should be:
         #
-        #     cd /path/to/run_dir && chemshell_run system.py
+        #     cd /path/to/run_dir || exit 1
+        #     chemshell_run system.py
+        #
+        # (not ``cd ... && chemshell_run``: a failed ``cd`` there is exempt
+        # from errexit, so the job would skip ChemShell and still succeed)
         #
         # The helper takes the ChemShell driver basename as its single
         # positional argument (defaults to ``system.py``).
@@ -857,7 +865,7 @@ def jobArrays(
             "# Helper wired by mn5.jobArrays(program='chemshell'): runs",
             "# the ChemShell driver with the stale-file cleanup and the",
             "# DL_POLY-runLib CONTROL watcher both handled. Call as",
-            "# `cd <run_dir> && chemshell_run [driver.py]`.",
+            "# `cd <run_dir> || exit 1` then `chemshell_run [driver.py]`.",
             "chemshell_run() {",
             "    local driver=${1:-system.py}",
             "    rm -f CONFIG FIELD CONTROL OUTPUT STATIS REVCON REVIVE \\",
